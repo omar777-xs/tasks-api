@@ -1,9 +1,11 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { Task } from './task.model';
+import { CreateTaskDto } from './dto/create-task.dto';
+import { UpdateTaskDto } from './dto/update-task.dto';
 
 @Injectable()
 export class TasksService {
-  // Temporary in-memory storage (replaced by the database on Day 5)
+  // Temporary in-memory storage (replaced by the database next)
   private tasks: Task[] = [
     { id: 1, title: 'Design landing page', description: 'Hero + pricing', status: 'todo' },
     { id: 2, title: 'Write blog post', description: 'NestJS basics', status: 'in_progress' },
@@ -14,31 +16,38 @@ export class TasksService {
     return this.tasks;
   }
 
-  findOne(id: number): Task | undefined {
-    return this.tasks.find((task) => task.id === id);
+  findOne(id: number): Task {
+    const task = this.tasks.find((t) => t.id === id);
+    if (!task) {
+      throw new NotFoundException(`Task ${id} not found`);
+    }
+    return task;
   }
 
-  create(data: { title: string; description?: string }): Task {
+  create(dto: CreateTaskDto): Task {
     const task: Task = {
       id: this.nextId++,
-      title: data.title,
-      description: data.description ?? '',
+      title: dto.title,
+      description: dto.description ?? '',
       status: 'todo',
     };
     this.tasks.push(task);
     return task;
   }
 
-  update(id: number, changes: Partial<Omit<Task, 'id'>>): Task | undefined {
-    const task = this.findOne(id);
-    if (!task) return undefined;
+  update(id: number, dto: UpdateTaskDto): Task {
+    const task = this.findOne(id); // throws 404 if missing
+    // Copy only the fields that were actually sent. The DTO instance also holds
+    // the other fields as undefined, and copying those would erase the old values.
+    const changes = Object.fromEntries(
+      Object.entries(dto).filter(([, value]) => value !== undefined),
+    );
     Object.assign(task, changes);
     return task;
   }
 
-  remove(id: number): boolean {
-    const before = this.tasks.length;
-    this.tasks = this.tasks.filter((task) => task.id !== id);
-    return this.tasks.length < before;
+  remove(id: number): void {
+    this.findOne(id); // throws 404 if missing
+    this.tasks = this.tasks.filter((t) => t.id !== id);
   }
 }
