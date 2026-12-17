@@ -1,50 +1,58 @@
-import {
-  Body,
-  Controller,
-  Delete,
-  Get,
-  HttpCode,
-  Param,
-  ParseIntPipe,
-  Patch,
-  Post,
-} from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Query } from '@nestjs/common';
+import { CurrentUser } from '@nestjs/authentication';
+import { Can } from '@nestjs/authorization';
+import { ParseIdPipe } from '../common/parse-id.pipe';
+import type { AuthUser } from '../users/user.types';
 import { TasksService } from './tasks.service';
+import { TaskPolicy } from './task.policy';
 import { CreateTaskDto } from './dto/create-task.dto';
 import { UpdateTaskDto } from './dto/update-task.dto';
+import { ListTasksQuery } from './dto/list-tasks.query';
 
+// Every route here needs a valid token (401 without one).
+// @Can.Anyone(): any signed-in user; the service filters what each role sees.
+// @Can(TaskPolicy, ...): only owner/admin, others get 403.
 @Controller('tasks')
 export class TasksController {
   constructor(private readonly tasksService: TasksService) {}
 
-  // GET /tasks
+  // GET /tasks?limit=20&cursor=15&status=todo
   @Get()
-  findAll() {
-    return this.tasksService.findAll();
+  @Can.Anyone()
+  findAll(@CurrentUser() user: AuthUser, @Query() query: ListTasksQuery) {
+    return this.tasksService.findAll(user, query);
   }
 
   // GET /tasks/1
   @Get(':id')
-  findOne(@Param('id', ParseIntPipe) id: number) {
-    return this.tasksService.findOne(id);
+  @Can.Anyone()
+  findOne(@CurrentUser() user: AuthUser, @Param('id', ParseIdPipe) id: number) {
+    return this.tasksService.findOne(user, id);
   }
 
-  // POST /tasks   body: { "title": "...", "description": "..." }
+  // POST /tasks   body: { "title": "...", "projectId": 1, "assigneeIds": [3] }
   @Post()
+  @Can(TaskPolicy, 'create')
   create(@Body() dto: CreateTaskDto) {
     return this.tasksService.create(dto);
   }
 
   // PATCH /tasks/1   body: { "status": "done" }
   @Patch(':id')
-  update(@Param('id', ParseIntPipe) id: number, @Body() dto: UpdateTaskDto) {
-    return this.tasksService.update(id, dto);
+  @Can(TaskPolicy, 'update')
+  update(
+    @CurrentUser() user: AuthUser,
+    @Param('id', ParseIdPipe) id: number,
+    @Body() dto: UpdateTaskDto,
+  ) {
+    return this.tasksService.update(user, id, dto);
   }
 
   // DELETE /tasks/1  ->  204 No Content
   @Delete(':id')
   @HttpCode(204)
-  remove(@Param('id', ParseIntPipe) id: number) {
-    this.tasksService.remove(id);
+  @Can(TaskPolicy, 'delete')
+  async remove(@CurrentUser() user: AuthUser, @Param('id', ParseIdPipe) id: number) {
+    await this.tasksService.remove(user, id);
   }
 }

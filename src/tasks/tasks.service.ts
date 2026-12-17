@@ -1,53 +1,105 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
-import { Task } from './task.model';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { Prisma } from '../generated/prisma/client';
+import { PrismaService } from '../prisma/prisma.service';
+import { isForeignKeyViolation } from '../common/prisma-errors';
+import type { AuthUser } from '../users/user.types';
 import { CreateTaskDto } from './dto/create-task.dto';
 import { UpdateTaskDto } from './dto/update-task.dto';
+import { ListTasksQuery } from './dto/list-tasks.query';
+
+// The fields every task response contains (select = only fetch what we need)
+const taskSelect = {
+  id: true,
+  title: true,
+  description: true,
+  status: true,
+  priority: true,
+  dueDate: true,
+  createdAt: true,
+  updatedAt: true,
+  project: { select: { id: true, name: true } },
+  assignees: { select: { user: { select: { id: true, name: true } } } },
+} satisfies Prisma.TaskSelect;
+
+type TaskRow = Prisma.TaskGetPayload<{ select: typeof taskSelect }>;
+
+// Rules 1-3, as a database filter:
+// owner -> everything; admin -> no sensitive projects; employee -> only assigned tasks, no sensitive projects
+export function visibleTasksWhere(user: AuthUser): Prisma.TaskWhereInput {
+  if (user.role === 'owner') return {};
+  const notSensitive: Prisma.TaskWhereInput = { project: { sensitive: false } };
+  if (user.role === 'admin') return notSensitive;
+  return { ...notSensitive, assignees: { some: { userId: user.id } } };
+}
 
 @Injectable()
 export class TasksService {
-  // Temporary in-memory storage (replaced by the database next)
-  private tasks: Task[] = [
-    { id: 1, title: 'Design landing page', description: 'Hero + pricing', status: 'todo' },
-    { id: 2, title: 'Write blog post', description: 'NestJS basics', status: 'in_progress' },
-  ];
-  private nextId = 3;
+  constructor(private readonly prisma: PrismaService) {}
 
-  findAll(): Task[] {
-    return this.tasks;
+  // Cursor paging: fetch limit + 1 rows; the extra row only tells us there is a next page
+  async findAll(user: AuthUser, query: ListTasksQuery) {
+    const rows = await this.prisma.task.findMany({
+      where: {
+        ...visibleTasksWhere(user),
+        ...(query.status && { status: query.status }),
+        ...(query.cursor && { id: { gt: query.cursor } }),
+      },
+      orderBy: { id: 'asc' },
+      take: query.limit + 1,
+      select: taskSelect,
+    });
+    const items = rows.slice(0, query.limit).map(toResponse);
+    const nextCursor = rows.length > query.limit ? items[items.length - 1].id : null;
+    return { items, nextCursor };
   }
 
-  findOne(id: number): Task {
-    const task = this.tasks.find((t) => t.id === id);
-    if (!task) {
-      throw new NotFoundException(`Task ${id} not found`);
+  // A task the user may not see is answered exactly like a missing one: 404
+  async findOne(user: AuthUser, id: number) {
+    const task = await this.prisma.task.findFirst({
+      where: { id, ...visibleTasksWhere(user) },
+      select: taskSelect,
+    });
+    if (!task) throw new NotFoundException(`Task ${id} not found`);
+    return toResponse(task);
+  }
+
+  async create(dto: CreateTaskDto) {
+    const { assigneeIds = [], ...data } = dto;
+    try {
+      const task = await this.prisma.task.create({
+        data: {
+          ...data,
+          assignees: { create: [...new Set(assigneeIds)].map((userId) => ({ userId })) },
+        },
+        select: taskSelect,
+      });
+      return toResponse(task);
+    } catch (error) {
+      // the projectId or an assignee id does not exist
+      if (isForeignKeyViolation(error)) {
+        throw new BadRequestException('projectId or assigneeIds refer to a missing record');
+      }
+      throw error;
     }
-    return task;
   }
 
-  create(dto: CreateTaskDto): Task {
-    const task: Task = {
-      id: this.nextId++,
-      title: dto.title,
-      description: dto.description ?? '',
-      status: 'todo',
-    };
-    this.tasks.push(task);
-    return task;
-  }
-
-  update(id: number, dto: UpdateTaskDto): Task {
-    const task = this.findOne(id); // throws 404 if missing
-    // Copy only the fields that were actually sent. The DTO instance also holds
-    // the other fields as undefined, and copying those would erase the old values.
+  async update(user: AuthUser, id: number, dto: UpdateTaskDto) {
+    await this.findOne(user, id); // 404 if missing or not visible to this user
+    // Copy only the fields that were sent (the DTO holds the others as undefined)
     const changes = Object.fromEntries(
       Object.entries(dto).filter(([, value]) => value !== undefined),
     );
-    Object.assign(task, changes);
-    return task;
+    const task = await this.prisma.task.update({ where: { id }, data: changes, select: taskSelect });
+    return toResponse(task);
   }
 
-  remove(id: number): void {
-    this.findOne(id); // throws 404 if missing
-    this.tasks = this.tasks.filter((t) => t.id !== id);
+  async remove(user: AuthUser, id: number) {
+    await this.findOne(user, id); // 404 if missing or not visible to this user
+    await this.prisma.task.delete({ where: { id } });
   }
+}
+
+// Flatten assignees: [{ user: { id, name } }] -> [{ id, name }]
+function toResponse({ assignees, ...task }: TaskRow) {
+  return { ...task, assignees: assignees.map((a) => a.user) };
 }

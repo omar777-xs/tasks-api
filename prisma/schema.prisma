@@ -1,0 +1,84 @@
+// Database schema: one model = one table in Postgres (Neon).
+// After changing this file: npx prisma migrate dev --name <change>  then  npx prisma generate
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  owner
+  admin
+  employee
+}
+
+enum TaskStatus {
+  todo
+  in_progress
+  in_review
+  changes_requested
+  done
+}
+
+enum Priority {
+  low
+  medium
+  high
+}
+
+model User {
+  id           Int            @id @default(autoincrement())
+  email        String         @unique
+  name         String
+  passwordHash String         @map("password_hash")
+  role         Role           @default(employee)
+  createdAt    DateTime       @default(now()) @map("created_at")
+  assignments  TaskAssignee[]
+
+  @@map("users")
+}
+
+model Project {
+  id        Int      @id @default(autoincrement())
+  name      String
+  sensitive Boolean  @default(false) // only owners may see sensitive projects
+  createdAt DateTime @default(now()) @map("created_at")
+  tasks     Task[]
+
+  @@map("projects")
+}
+
+model Task {
+  id          Int            @id @default(autoincrement())
+  title       String
+  description String         @default("")
+  status      TaskStatus     @default(todo)
+  priority    Priority       @default(medium)
+  dueDate     DateTime?      @map("due_date")
+  projectId   Int            @map("project_id")
+  project     Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  assignees   TaskAssignee[]
+  createdAt   DateTime       @default(now()) @map("created_at")
+  updatedAt   DateTime       @updatedAt @map("updated_at")
+
+  @@index([projectId])
+  @@index([status])
+  @@map("tasks")
+}
+
+// Many-to-many: one task can have many assignees, one user many tasks
+model TaskAssignee {
+  taskId Int  @map("task_id")
+  userId Int  @map("user_id")
+  task   Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([taskId, userId])
+  @@index([userId])
+  @@map("task_assignees")
+}
