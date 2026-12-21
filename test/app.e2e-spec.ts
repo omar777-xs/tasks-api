@@ -20,7 +20,11 @@ describe('AppController (e2e)', () => {
     return request(app.getHttpServer())
       .get('/')
       .expect(200)
-      .expect('Hello World!');
+      .expect('Hello from tasks-api 🚀');
+  });
+
+  it.each(['/tasks', '/users', '/auth/me'])('%s is closed without a token', (path) => {
+    return request(app.getHttpServer()).get(path).expect(401);
   });
 
   afterEach(async () => {

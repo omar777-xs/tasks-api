@@ -33,8 +33,8 @@ export class TasksController {
   // POST /tasks   body: { "title": "...", "projectId": 1, "assigneeIds": [3] }
   @Post()
   @Can(TaskPolicy, 'create')
-  create(@Body() dto: CreateTaskDto) {
-    return this.tasksService.create(dto);
+  create(@CurrentUser() user: AuthUser, @Body() dto: CreateTaskDto) {
+    return this.tasksService.create(user, dto);
   }
 
   // PATCH /tasks/1   body: { "status": "done" }

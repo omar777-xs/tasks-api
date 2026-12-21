@@ -15,6 +15,8 @@ async function main() {
   await prisma.task.deleteMany();
   await prisma.project.deleteMany();
   await prisma.user.deleteMany();
+  await prisma.refreshToken.deleteMany();
+  await prisma.revokedTokenFamily.deleteMany();
 
   const passwordHash = await new PasswordHasher().hash('Passw0rd!');
   const user = (email: string, name: string, role: 'owner' | 'admin' | 'employee') =>

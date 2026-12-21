@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { isForeignKeyViolation } from '../common/prisma-errors';
+import { isForeignKeyViolation, isRecordNotFound } from '../common/prisma-errors';
 import type { AuthUser } from '../users/user.types';
 import { CreateTaskDto } from './dto/create-task.dto';
 import { UpdateTaskDto } from './dto/update-task.dto';
@@ -20,6 +20,8 @@ const taskSelect = {
   project: { select: { id: true, name: true } },
   assignees: { select: { user: { select: { id: true, name: true } } } },
 } satisfies Prisma.TaskSelect;
+
+const MISSING_RECORD = 'projectId or assigneeIds refer to a missing record';
 
 type TaskRow = Prisma.TaskGetPayload<{ select: typeof taskSelect }>;
 
@@ -63,13 +65,28 @@ export class TasksService {
     return toResponse(task);
   }
 
-  async create(dto: CreateTaskDto) {
+  async create(user: AuthUser, dto: CreateTaskDto) {
     const { assigneeIds = [], ...data } = dto;
+    // Only an owner may add tasks to a sensitive project. For anyone else a sensitive project
+    // gets the same answer as a missing one, so its id and name never leak.
+    const project = await this.prisma.project.findFirst({
+      where: { id: data.projectId, ...(user.role !== 'owner' && { sensitive: false }) },
+      select: { id: true },
+    });
+    if (!project) throw new BadRequestException(MISSING_RECORD);
+    // Every assignee must be a user who can work: suspended and deleted users count as missing
+    const people = [...new Set(assigneeIds)];
+    if (people.length > 0) {
+      const usable = await this.prisma.user.count({
+        where: { id: { in: people }, isActive: true, deletedAt: null },
+      });
+      if (usable !== people.length) throw new BadRequestException(MISSING_RECORD);
+    }
     try {
       const task = await this.prisma.task.create({
         data: {
           ...data,
-          assignees: { create: [...new Set(assigneeIds)].map((userId) => ({ userId })) },
+          assignees: { create: people.map((userId) => ({ userId })) },
         },
         select: taskSelect,
       });
@@ -77,7 +94,7 @@ export class TasksService {
     } catch (error) {
       // the projectId or an assignee id does not exist
       if (isForeignKeyViolation(error)) {
-        throw new BadRequestException('projectId or assigneeIds refer to a missing record');
+        throw new BadRequestException(MISSING_RECORD);
       }
       throw error;
     }
@@ -89,13 +106,24 @@ export class TasksService {
     const changes = Object.fromEntries(
       Object.entries(dto).filter(([, value]) => value !== undefined),
     );
-    const task = await this.prisma.task.update({ where: { id }, data: changes, select: taskSelect });
-    return toResponse(task);
+    try {
+      const task = await this.prisma.task.update({ where: { id }, data: changes, select: taskSelect });
+      return toResponse(task);
+    } catch (error) {
+      // deleted by someone else between the check above and this update
+      if (isRecordNotFound(error)) throw new NotFoundException(`Task ${id} not found`);
+      throw error;
+    }
   }
 
   async remove(user: AuthUser, id: number) {
     await this.findOne(user, id); // 404 if missing or not visible to this user
-    await this.prisma.task.delete({ where: { id } });
+    try {
+      await this.prisma.task.delete({ where: { id } });
+    } catch (error) {
+      if (isRecordNotFound(error)) throw new NotFoundException(`Task ${id} not found`);
+      throw error;
+    }
   }
 }
 

@@ -6,6 +6,9 @@ import { AppModule } from './app.module';
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
   app.disable('x-powered-by'); // don't advertise the framework in every response
+  // Behind a proxy, read the visitor's address from X-Forwarded-For (TRUST_PROXY hops)
+  const proxyHops = Number(process.env.TRUST_PROXY ?? 0);
+  if (proxyHops > 0) app.set('trust proxy', proxyHops);
 
   // Check every request body and query against its DTO before it reaches a controller
   app.useGlobalPipes(
